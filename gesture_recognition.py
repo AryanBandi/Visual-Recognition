@@ -5,6 +5,7 @@ from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 import numpy as np
 import math
+import time
 # -----MACOS SYSTEM CONTROL-----
 from AppKit import NSWorkspace
 from Quartz.CoreGraphics import *
@@ -12,6 +13,7 @@ from Quartz.CoreGraphics import *
 # -----GESTURE STATE TRACKING-----
 gesture_state = {
     "thumbs_up" : False,
+    "swipe": False,
     #add more as needed
 }
 
@@ -51,11 +53,68 @@ def check_gigem(landmarks):
             gesture_state["thumbs_up"] = True   #mark as active
             print("GIG EM CUHHH")
             # TODO: put action here
-    else:
-        #gesture released
-        print("ungigged")
-        gesture_state["thumbs_up"] = False
 
+# Global list to store previous palm positions
+previous_positions = []
+
+def palm_center(landmarks):
+    points = [landmarks.landmark[i] for i in [0, 5, 9, 13, 17]]  # wrist + MCPs
+    x = np.mean([p.x for p in points])
+    y = np.mean([p.y for p in points])
+    z = np.mean([p.z for p in points])
+    return np.array([x, y, z])
+
+
+def fingers_extended_toward_camera(landmarks, min_extended=4):
+    extended_count = 0
+    for i in range(8, 21, 4):  # index → pinky
+        tip = landmarks.landmark[i]
+        mcp = landmarks.landmark[i-3]
+        if tip.z < mcp.z:
+            extended_count += 1
+    return extended_count >= min_extended
+
+
+def wrist_flick_left(landmarks, frames_to_track=2, velocity_threshold=0.04, max_distance=0.5):
+    """
+    Detects a fast left flick of the wrist.
+    Only triggers if:
+      - Fingers mostly extended toward camera
+      - Velocity exceeds threshold
+      - Total displacement is below max_distance (to ignore large hand/arm swings)
+    """
+    global previous_positions
+
+    # 1. Only track if fingers mostly extended
+    if not fingers_extended_toward_camera(landmarks):
+        previous_positions = []
+        return False
+
+    # 2. Track palm center
+    center = palm_center(landmarks)
+    previous_positions.append(center)
+
+    # Keep only last N frames
+    if len(previous_positions) > frames_to_track:
+        previous_positions.pop(0)
+
+    # 3. Need at least 2 positions to compute velocity
+    if len(previous_positions) < 2:
+        return False
+
+    # 4. Compute motion along x-axis
+    start = previous_positions[0]
+    end = previous_positions[-1]
+    motion_vector = end - start
+    velocity_x = motion_vector[0] / (len(previous_positions) - 1)
+    total_distance = np.linalg.norm(motion_vector)  # 3D distance
+
+    # 5. Check for wrist flick: fast left motion + small total displacement
+    if velocity_x < -velocity_threshold and total_distance <= max_distance:
+        previous_positions = []  # reset after detection
+        return True
+
+    return False
 
 # -----MACOS ACTION CALLS-----
 
@@ -107,6 +166,9 @@ def main():
 
                 #checks for gestures
                 check_gigem(landmarks)
+                if(wrist_flick_left(landmarks)):
+                    print("Swipe\n-----")
+                    time.sleep(1)
 
 
 
